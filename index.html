@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Passagens CNF → Nordeste</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: #ffffff;
+    color: #1a1a1a;
+  }
+  .wrap {
+    max-width: 900px;
+    margin: 0 auto;
+    padding: 20px 16px 40px;
+  }
+  h1 {
+    font-size: 20px;
+    margin: 4px 0 2px;
+  }
+  .subtitle {
+    font-size: 13px;
+    color: #666;
+    margin-bottom: 16px;
+  }
+  .status {
+    font-size: 13px;
+    color: #888;
+    padding: 40px 0;
+    text-align: center;
+  }
+  .error {
+    font-size: 13px;
+    color: #b3261e;
+    background: #fdecea;
+    border: 1px solid #f5c6c2;
+    border-radius: 8px;
+    padding: 10px 12px;
+    margin-bottom: 12px;
+  }
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+    gap: 8px;
+    margin-bottom: 20px;
+  }
+  .card {
+    border: 1px solid #eee;
+    border-radius: 10px;
+    padding: 10px 12px;
+    background: #fafafa;
+  }
+  .card .city {
+    font-size: 12px;
+    color: #777;
+    font-weight: 600;
+    letter-spacing: .02em;
+  }
+  .card .price {
+    font-size: 17px;
+    font-weight: 700;
+    margin-top: 2px;
+  }
+  .card.cheapest {
+    background: #eafaf0;
+    border-color: #b7e6c8;
+  }
+  .card.cheapest .price { color: #1a7f3c; }
+  .chart-box {
+    position: relative;
+    height: 380px;
+    margin-bottom: 10px;
+  }
+  .legend-note {
+    font-size: 11.5px;
+    color: #999;
+    text-align: center;
+    margin-top: 6px;
+  }
+  .toggle-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 14px;
+  }
+  .chip {
+    font-size: 12px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    border: 1px solid #ddd;
+    background: #fff;
+    cursor: pointer;
+    user-select: none;
+    color: #555;
+  }
+  .chip.active {
+    background: #1a1a1a;
+    color: #fff;
+    border-color: #1a1a1a;
+  }
+  .refresh-btn {
+    font-size: 12px;
+    padding: 6px 12px;
+    border-radius: 8px;
+    border: 1px solid #ddd;
+    background: #fff;
+    cursor: pointer;
+    color: #555;
+    margin-bottom: 12px;
+  }
+  footer {
+    text-align: center;
+    font-size: 11.5px;
+    color: #aaa;
+    margin-top: 22px;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Passagens CNF → Nordeste (jan/2027)</h1>
+  <div class="subtitle" id="subtitle">Carregando dados…</div>
+  <button class="refresh-btn" onclick="load()">↻ Atualizar</button>
+
+  <div id="statusArea" class="status">Buscando o JSON mais recente…</div>
+  <div id="content" style="display:none;">
+    <div class="cards" id="cards"></div>
+    <div class="toggle-row" id="toggles"></div>
+    <div class="chart-box"><canvas id="chart"></canvas></div>
+    <div class="legend-note">Toque nas cidades acima para mostrar/ocultar linhas. Cada ponto é o menor preço encontrado naquele dia de busca.</div>
+  </div>
+
+  <footer>Atualizado automaticamente pela busca diária de passagens · gustavomonte-droid/passagens-nordeste</footer>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+<script>
+const JSON_URL = "./passagens.json";
+
+const CITY_NAMES = {
+  SSA: "Salvador", REC: "Recife", FOR: "Fortaleza", NAT: "Natal",
+  JPA: "João Pessoa", MCZ: "Maceió", AJU: "Aracaju",
+  BPS: "Porto Seguro", SLZ: "São Luís"
+};
+
+const COLORS = ["#2563eb", "#dc2626", "#16a34a", "#d97706", "#7c3aed", "#0891b2", "#db2777", "#65a30d", "#0f172a"];
+
+let chartInstance = null;
+
+function fmtBRL(v) {
+  return "R$ " + Math.round(v).toLocaleString("pt-BR");
+}
+
+function fmtDateShort(iso) {
+  const [y, m, d] = iso.split("-");
+  return d + "/" + m;
+}
+
+async function load() {
+  const statusEl = document.getElementById("statusArea");
+  const contentEl = document.getElementById("content");
+  const subtitleEl = document.getElementById("subtitle");
+  statusEl.style.display = "block";
+  statusEl.textContent = "Buscando o JSON mais recente…";
+  contentEl.style.display = "none";
+  try {
+    const res = await fetch(JSON_URL + "?t=" + Date.now(), { cache: "no-store" });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    render(data);
+  } catch (err) {
+    statusEl.innerHTML = '<div class="error">Não foi possível carregar os dados agora: ' + (err.message || err) + '</div>';
+    subtitleEl.textContent = "Toque em Atualizar para tentar novamente.";
+  }
+}
+
+function render(data) {
+  const subtitleEl = document.getElementById("subtitle");
+  const statusEl = document.getElementById("statusArea");
+  const contentEl = document.getElementById("content");
+
+  const atualizadoEm = data.atualizado_em ? new Date(data.atualizado_em) : null;
+  subtitleEl.textContent = atualizadoEm
+    ? "Atualizado em " + atualizadoEm.toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })
+    : "";
+
+  const byCity = {};
+  const allDates = new Set();
+  for (const p of data.passagens) {
+    if (!byCity[p.destino]) byCity[p.destino] = {};
+    if (!byCity[p.destino][p.data_busca] || p.preco < byCity[p.destino][p.data_busca]) {
+      byCity[p.destino][p.data_busca] = p.preco;
+    }
+    allDates.add(p.data_busca);
+  }
+  const dates = Array.from(allDates).sort();
+
+  const latestPrices = {};
+  Object.keys(byCity).forEach(c => {
+    let price = null;
+    for (let i = dates.length - 1; i >= 0; i--) {
+      if (byCity[c][dates[i]] !== undefined) { price = byCity[c][dates[i]]; break; }
+    }
+    latestPrices[c] = price;
+  });
+
+  const cities = Object.keys(byCity).sort((a, b) => (latestPrices[a] ?? Infinity) - (latestPrices[b] ?? Infinity));
+
+  let cheapestCity = null, cheapestPrice = Infinity;
+  cities.forEach(c => {
+    if (latestPrices[c] !== null && latestPrices[c] < cheapestPrice) {
+      cheapestPrice = latestPrices[c];
+      cheapestCity = c;
+    }
+  });
+
+  const cardsEl = document.getElementById("cards");
+  cardsEl.innerHTML = cities.map(c => {
+    const price = latestPrices[c];
+    const isCheapest = c === cheapestCity;
+    return '<div class="card' + (isCheapest ? ' cheapest' : '') + '">' +
+      '<div class="city">' + (CITY_NAMES[c] || c) + '</div>' +
+      '<div class="price">' + (price !== null ? fmtBRL(price) : "—") + '</div>' +
+      '</div>';
+  }).join("");
+
+  const datasets = cities.map((c, i) => ({
+    label: CITY_NAMES[c] || c,
+    data: dates.map(d => byCity[c][d] !== undefined ? byCity[c][d] : null),
+    borderColor: COLORS[i % COLORS.length],
+    backgroundColor: COLORS[i % COLORS.length],
+    spanGaps: true,
+    tension: 0.25,
+    pointRadius: 2,
+    borderWidth: 2,
+  }));
+
+  document.getElementById("statusArea").style.display = "none";
+  document.getElementById("content").style.display = "block";
+
+  if (chartInstance) {
+    chartInstance.destroy();
+  }
+  const ctx = document.getElementById("chart").getContext("2d");
+  chartInstance = new Chart(ctx, {
+    type: "line",
+    data: {
+      labels: dates.map(fmtDateShort),
+      datasets: datasets
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: "nearest", intersect: false },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            label: (ctx) => ctx.dataset.label + ": " + fmtBRL(ctx.parsed.y)
+          }
+        }
+      },
+      scales: {
+        y: {
+          ticks: { callback: (v) => "R$" + v },
+          grid: { color: "#f0f0f0" }
+        },
+        x: {
+          grid: { display: false }
+        }
+      }
+    }
+  });
+
+  const togglesEl = document.getElementById("toggles");
+  togglesEl.innerHTML = cities.map((c, i) =>
+    '<div class="chip active" data-idx="' + i + '">' + (CITY_NAMES[c] || c) + '</div>'
+  ).join("");
+  togglesEl.querySelectorAll(".chip").forEach(chip => {
+    chip.addEventListener("click", () => {
+      const idx = parseInt(chip.dataset.idx, 10);
+      const meta = chartInstance.getDatasetMeta(idx);
+      meta.hidden = meta.hidden === null ? !chartInstance.data.datasets[idx].hidden : !meta.hidden;
+      chip.classList.toggle("active");
+      chartInstance.update();
+    });
+  });
+}
+
+load();
+</script>
+</body>
+</html>
