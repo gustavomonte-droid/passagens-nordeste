@@ -53,6 +53,10 @@
     border-radius: 10px;
     padding: 10px 12px;
     background: #fafafa;
+    cursor: pointer;
+    text-decoration: none;
+    color: inherit;
+    display: block;
   }
   .card .city {
     font-size: 12px;
@@ -65,21 +69,29 @@
     font-weight: 700;
     margin-top: 2px;
   }
+  .card .datehint {
+    font-size: 10.5px;
+    color: #999;
+    margin-top: 3px;
+  }
   .card.cheapest {
     background: #eafaf0;
     border-color: #b7e6c8;
   }
   .card.cheapest .price { color: #1a7f3c; }
+  .card:hover { border-color: #bbb; }
   .chart-box {
     position: relative;
     height: 380px;
-    margin-bottom: 10px;
+    margin-bottom: 6px;
   }
+  #chart { cursor: pointer; }
   .legend-note {
     font-size: 11.5px;
     color: #999;
     text-align: center;
     margin-top: 6px;
+    margin-bottom: 14px;
   }
   .toggle-row {
     display: flex;
@@ -112,6 +124,24 @@
     color: #555;
     margin-bottom: 12px;
   }
+  .tapinfo {
+    position: fixed;
+    left: 50%;
+    bottom: 18px;
+    transform: translateX(-50%) translateY(120%);
+    background: #1a1a1a;
+    color: #fff;
+    font-size: 12.5px;
+    padding: 10px 16px;
+    border-radius: 10px;
+    box-shadow: 0 4px 16px rgba(0,0,0,.2);
+    transition: transform .25s ease;
+    max-width: 90%;
+    text-align: center;
+    z-index: 10;
+  }
+  .tapinfo.show { transform: translateX(-50%) translateY(0); }
+  .tapinfo a { color: #8ecbff; font-weight: 600; text-decoration: none; }
   footer {
     text-align: center;
     font-size: 11.5px;
@@ -131,11 +161,13 @@
     <div class="cards" id="cards"></div>
     <div class="toggle-row" id="toggles"></div>
     <div class="chart-box"><canvas id="chart"></canvas></div>
-    <div class="legend-note">Toque nas cidades acima para mostrar/ocultar linhas. Cada ponto é o menor preço encontrado naquele dia de busca.</div>
+    <div class="legend-note">Toque num ponto do gráfico (ou num card acima) para abrir a busca daquele voo no Skyscanner, com as datas de ida e volta já preenchidas.</div>
   </div>
 
   <footer>Atualizado automaticamente pela busca diária de passagens · gustavomonte-droid/passagens-nordeste</footer>
 </div>
+
+<div class="tapinfo" id="tapinfo"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
 <script>
@@ -150,6 +182,10 @@ const CITY_NAMES = {
 const COLORS = ["#2563eb", "#dc2626", "#16a34a", "#d97706", "#7c3aed", "#0891b2", "#db2777", "#65a30d", "#0f172a"];
 
 let chartInstance = null;
+// pointsByCity[city][dateIndex] = {preco, link, data_voo, data_volta}
+let pointsByCity = {};
+let dates = [];
+let cities = [];
 
 function fmtBRL(v) {
   return "R$ " + Math.round(v).toLocaleString("pt-BR");
@@ -158,6 +194,36 @@ function fmtBRL(v) {
 function fmtDateShort(iso) {
   const [y, m, d] = iso.split("-");
   return d + "/" + m;
+}
+
+function fmtDateFull(iso) {
+  if (!iso) return "";
+  const [y, m, d] = iso.split("-");
+  return d + "/" + m + "/" + y;
+}
+
+function showTapInfo(html, autoHideMs) {
+  const el = document.getElementById("tapinfo");
+  el.innerHTML = html;
+  el.classList.add("show");
+  clearTimeout(showTapInfo._t);
+  if (autoHideMs) {
+    showTapInfo._t = setTimeout(() => el.classList.remove("show"), autoHideMs);
+  }
+}
+
+function openFlight(city, dateIdx) {
+  const p = pointsByCity[city] && pointsByCity[city][dateIdx];
+  if (!p || !p.link) {
+    showTapInfo("Sem link de busca salvo para esse dia.", 2500);
+    return;
+  }
+  showTapInfo(
+    (CITY_NAMES[city] || city) + " · ida " + fmtDateFull(p.data_voo) + (p.data_volta ? " · volta " + fmtDateFull(p.data_volta) : "") +
+    " — <a href=\"" + p.link + "\" target=\"_blank\" rel=\"noopener\">abrindo Skyscanner…</a>",
+    4000
+  );
+  window.open(p.link, "_blank", "noopener");
 }
 
 async function load() {
@@ -180,7 +246,6 @@ async function load() {
 
 function render(data) {
   const subtitleEl = document.getElementById("subtitle");
-  const statusEl = document.getElementById("statusArea");
   const contentEl = document.getElementById("content");
 
   const atualizadoEm = data.atualizado_em ? new Date(data.atualizado_em) : null;
@@ -188,27 +253,44 @@ function render(data) {
     ? "Atualizado em " + atualizadoEm.toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })
     : "";
 
+  // agrega por cidade+data_busca, mantendo o menor preco e os dados (link, datas) daquele registro
   const byCity = {};
   const allDates = new Set();
   for (const p of data.passagens) {
     if (!byCity[p.destino]) byCity[p.destino] = {};
-    if (!byCity[p.destino][p.data_busca] || p.preco < byCity[p.destino][p.data_busca]) {
-      byCity[p.destino][p.data_busca] = p.preco;
+    const existing = byCity[p.destino][p.data_busca];
+    if (!existing || p.preco < existing.preco) {
+      byCity[p.destino][p.data_busca] = {
+        preco: p.preco,
+        link: p.link || null,
+        data_voo: p.data_voo || null,
+        data_volta: p.data_volta || null,
+        companhia: p.companhia || ""
+      };
     }
     allDates.add(p.data_busca);
   }
-  const dates = Array.from(allDates).sort();
+  dates = Array.from(allDates).sort();
+
+  // pointsByCity indexado por posicao no array "dates" (para casar com o dataset do Chart.js)
+  pointsByCity = {};
+  Object.keys(byCity).forEach(c => {
+    pointsByCity[c] = {};
+    dates.forEach((d, i) => {
+      if (byCity[c][d]) pointsByCity[c][i] = byCity[c][d];
+    });
+  });
 
   const latestPrices = {};
   Object.keys(byCity).forEach(c => {
     let price = null;
     for (let i = dates.length - 1; i >= 0; i--) {
-      if (byCity[c][dates[i]] !== undefined) { price = byCity[c][dates[i]]; break; }
+      if (byCity[c][dates[i]] !== undefined) { price = byCity[c][dates[i]].preco; break; }
     }
     latestPrices[c] = price;
   });
 
-  const cities = Object.keys(byCity).sort((a, b) => (latestPrices[a] ?? Infinity) - (latestPrices[b] ?? Infinity));
+  cities = Object.keys(byCity).sort((a, b) => (latestPrices[a] ?? Infinity) - (latestPrices[b] ?? Infinity));
 
   let cheapestCity = null, cheapestPrice = Infinity;
   cities.forEach(c => {
@@ -222,20 +304,29 @@ function render(data) {
   cardsEl.innerHTML = cities.map(c => {
     const price = latestPrices[c];
     const isCheapest = c === cheapestCity;
-    return '<div class="card' + (isCheapest ? ' cheapest' : '') + '">' +
+    let lastIdx = null;
+    for (let i = dates.length - 1; i >= 0; i--) {
+      if (pointsByCity[c][i]) { lastIdx = i; break; }
+    }
+    const pt = lastIdx !== null ? pointsByCity[c][lastIdx] : null;
+    const dateHint = pt ? fmtDateShort(pt.data_voo) + (pt.data_volta ? "–" + fmtDateShort(pt.data_volta) : "") : "";
+    return '<a href="javascript:void(0)" class="card' + (isCheapest ? ' cheapest' : '') + '" onclick="openFlight(\'' + c + '\', ' + lastIdx + ')">' +
       '<div class="city">' + (CITY_NAMES[c] || c) + '</div>' +
       '<div class="price">' + (price !== null ? fmtBRL(price) : "—") + '</div>' +
-      '</div>';
+      (dateHint ? '<div class="datehint">' + dateHint + '</div>' : '') +
+      '</a>';
   }).join("");
 
   const datasets = cities.map((c, i) => ({
     label: CITY_NAMES[c] || c,
-    data: dates.map(d => byCity[c][d] !== undefined ? byCity[c][d] : null),
+    _cityCode: c,
+    data: dates.map((d, idx) => pointsByCity[c][idx] ? pointsByCity[c][idx].preco : null),
     borderColor: COLORS[i % COLORS.length],
     backgroundColor: COLORS[i % COLORS.length],
     spanGaps: true,
     tension: 0.25,
-    pointRadius: 2,
+    pointRadius: 3,
+    pointHoverRadius: 6,
     borderWidth: 2,
   }));
 
@@ -256,11 +347,31 @@ function render(data) {
       responsive: true,
       maintainAspectRatio: false,
       interaction: { mode: "nearest", intersect: false },
+      onClick: (evt) => {
+        const points = chartInstance.getElementsAtEventForMode(evt, "nearest", { intersect: true }, false);
+        if (!points.length) return;
+        const p = points[0];
+        const city = chartInstance.data.datasets[p.datasetIndex]._cityCode;
+        openFlight(city, p.index);
+      },
       plugins: {
         legend: { display: false },
         tooltip: {
           callbacks: {
-            label: (ctx) => ctx.dataset.label + ": " + fmtBRL(ctx.parsed.y)
+            label: (ctx) => {
+              const c = ctx.dataset._cityCode;
+              const pt = pointsByCity[c] && pointsByCity[c][ctx.dataIndex];
+              let line = ctx.dataset.label + ": " + fmtBRL(ctx.parsed.y);
+              if (pt && pt.data_voo) {
+                line += " (ida " + fmtDateShort(pt.data_voo) + (pt.data_volta ? " / volta " + fmtDateShort(pt.data_volta) : "") + ")";
+              }
+              return line;
+            },
+            afterLabel: (ctx) => {
+              const c = ctx.dataset._cityCode;
+              const pt = pointsByCity[c] && pointsByCity[c][ctx.dataIndex];
+              return pt && pt.link ? "Toque para abrir no Skyscanner" : "";
+            }
           }
         }
       },
